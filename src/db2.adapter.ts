@@ -84,10 +84,31 @@ class Db2Adapter implements DriverAdapter {
 
   async release(connection: any): Promise<void> {
     if (!connection) return;
+    // A transaction still open on release is rolled back here, and waited for.
+    // ibm_db's pooled close() fires its own rollback without waiting and puts
+    // the connection back at once, so the next borrower could get there first;
+    // a raw close() is SQLDisconnect, which Db2 CLI refuses (SQLSTATE 25000)
+    // while a manual-commit transaction is open — the session, and its locks,
+    // would stay. A failed rollback still closes: the session ends either way.
+    if (this.transactionState(connection) === 'open') {
+      try { await this.rollbackTransaction(connection); } catch { /* closing regardless */ }
+    }
     // A pooled connection's close() returns it to the pool; a raw one closes.
     await new Promise<void>((resolve, reject) =>
       connection.close((err: Error | null) => (err ? reject(err) : resolve()))
     );
+  }
+
+  /**
+   * ibm_db's own flag: set by beginTransaction (which turns autocommit off),
+   * cleared by commit/rollback. Db2 SQL has no BEGIN and ODBC autocommits
+   * every statement otherwise, so the flag is the whole story.
+   */
+  transactionState(connection: any): 'idle' | 'open' | 'failed' | 'unknown' {
+    // ibm_db only sets the flag once beginTransaction has run; unset is idle.
+    const native = connection?.conn;
+    if (!native || typeof native !== 'object') return 'unknown';
+    return native.inTransaction === true ? 'open' : 'idle';
   }
 
   query<T = Record<string, unknown>>(connection: any, sql: string, params: readonly unknown[]): Promise<T[]> {
