@@ -1,4 +1,4 @@
-import { ConnectionFactory } from '@foxschema/db';
+import { ConnectionFactory, loggableError } from '@foxschema/db';
 import { type ConnectionOptions, type SchemaProvider, errorMessage } from '@foxschema/sql';
 
 import {
@@ -60,7 +60,7 @@ export class Db2Provider implements SchemaProvider {
       return true;
     } catch (error) {
       const message = errorMessage(error);
-      console.error('Error testing DB2 connection:', error);
+      console.error('Error testing DB2 connection:', loggableError(error));
       throw new Error(message);
     } finally {
       await ConnectionFactory.close(this.provider, connection);
