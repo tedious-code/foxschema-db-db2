@@ -275,6 +275,8 @@ export class Db2Provider implements SchemaProvider {
 
   private formatType(c: { type: string; length?: number; scale?: number }): string {
     const type = c.type.trim().toUpperCase();
+    // SCALE holds a timestamp's digits of a second; 6 is what TIMESTAMP means.
+    if (type === 'TIMESTAMP' && c.scale != null && c.scale !== 6) return `TIMESTAMP(${c.scale})`;
     if ((type === 'DECIMAL' || type === 'NUMERIC') && c.length) {
       return `${type}(${c.length},${c.scale ?? 0})`;
     }
