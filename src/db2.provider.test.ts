@@ -24,3 +24,11 @@ describe('Db2Provider.testConnection', () => {
     expect(out).not.toContain('Db2Secret9');
   });
 });
+
+it('reports a timestamp precision that is not the default 6', () => {
+  const format = (scale?: number) => (new Db2Provider() as any).formatType({ type: 'TIMESTAMP', length: 10, scale });
+  expect(format(6)).toBe('TIMESTAMP');
+  expect(format(undefined)).toBe('TIMESTAMP');
+  expect(format(7)).toBe('TIMESTAMP(7)');
+  expect(format(0)).toBe('TIMESTAMP(0)');
+});
