@@ -1,5 +1,5 @@
 import { type ConnectionOptions, type DriverAdapter, IBM_DB_VERSION, normalizeAuthMethod, unsupportedAuthMethodMessage } from '@foxschema/sql';
-import { BoundedPoolCache, assertSafeIdentifier, disposePoolEndOrClose, requireDriver } from '@foxschema/db';
+import { BoundedPoolCache, assertSafeIdentifier, disposePoolEndOrClose, requireDriver, type ReadBudget } from '@foxschema/db';
 import { setupDb2ClientEnv, hasDb2Clidriver, hasIbmDb } from './db2.env.js';
 import { explainDb2ConnectError, resolveDb2SslConnectionString, shouldRetryDb2Authentication, alternateDb2Authentication } from './db2.ssl.js';
 
@@ -7,6 +7,8 @@ import { explainDb2ConnectError, resolveDb2SslConnectionString, shouldRetryDb2Au
 const FETCH_ARRAY = 3;
 /** Rows per round trip of a positional read. */
 const FETCH_ROWS = 1000;
+/** Fewer when the size of the result is limited: a batch is held before it is measured. */
+const LIMITED_FETCH_ROWS = 100;
 
 /**
  * ibm_db adapter. Pooled via the driver's built-in Pool so each schema load
@@ -131,7 +133,8 @@ class Db2Adapter implements DriverAdapter {
     connection: any,
     sql: string,
     params: readonly unknown[],
-    maxRows = Infinity
+    maxRows = Infinity,
+    budget?: ReadBudget
   ): Promise<{ columns: string[]; rows: unknown[][] }> {
     const result = await new Promise<any>((resolve, reject) =>
       connection.queryResult(sql, [...params], (err: Error | null, opened: any) => (err ? reject(err) : resolve(opened)))
@@ -142,9 +145,12 @@ class Db2Adapter implements DriverAdapter {
       const columns: string[] = result.getColumnNamesSync();
       const rows: unknown[][] = [];
       while (columns.length > 0 && rows.length < maxRows) {
-        const count = Math.min(FETCH_ROWS, maxRows - rows.length);
+        const count = Math.min(budget ? LIMITED_FETCH_ROWS : FETCH_ROWS, maxRows - rows.length);
         const batch: unknown[][] = await result.fetchN(count, { fetchMode: FETCH_ARRAY });
-        for (const row of batch) rows.push(row);
+        for (const row of batch) {
+          if (budget?.take(row) === false) return { columns, rows };
+          rows.push(row);
+        }
         if (batch.length < count) break;
       }
       return { columns, rows };
