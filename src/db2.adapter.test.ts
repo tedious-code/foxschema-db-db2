@@ -13,6 +13,7 @@
  * a manual-commit transaction is open (SQLSTATE 25000): the connection, its
  * transaction and its locks stay. The adapter rolls back and waits first.
  */
+import { ReadBudget } from '@foxschema/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db2Adapter } from './db2.adapter.js';
 
@@ -125,6 +126,18 @@ describe('rows of a join with two columns of one name', () => {
     expect(await read(result)).toEqual({ columns: ['ID', 'ID'], rows: [[1, 2], [3, 4]] });
     expect(result.fetchN.mock.calls[0]![1]).toEqual({ fetchMode: 3 });
     expect(result.close).toHaveBeenCalled();
+  });
+
+  it('stops at the size limit, fetching fewer rows at a time, and closes the cursor', async () => {
+    const result = cursor(Array.from({ length: 5000 }, (_, i) => [i, 'x'.repeat(100)]));
+    const budget = new ReadBudget(124 * 150);
+    const all = await db2Adapter.queryPositional(
+      { queryResult: (_sql: string, _params: unknown[], cb: Cb) => cb(null, result) } as never, 'SELECT id, v FROM a', [], undefined, budget
+    );
+    expect(all.rows).toHaveLength(150);
+    expect(budget.cut).toBe(true);
+    expect(result.fetchN).toHaveBeenCalledTimes(2);
+    expect(result.close).toHaveBeenCalledTimes(1);
   });
 
   it('stops at maxRows, and closes the cursor when a fetch fails', async () => {
