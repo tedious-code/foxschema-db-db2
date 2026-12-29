@@ -109,3 +109,29 @@ describe('db2 adapter · release with a transaction open', () => {
     await db2Adapter.release(c);
   });
 });
+
+describe('rows of a join with two columns of one name', () => {
+  const cursor = (rows: unknown[][]) => ({
+    getColumnNamesSync: () => ['ID', 'ID'],
+    fetchN: vi.fn(async (count: number, _options: unknown) => rows.splice(0, count)),
+    close: vi.fn(async () => undefined),
+    getAffectedRowsSync: () => 0,
+  });
+  const read = (result: ReturnType<typeof cursor>, maxRows?: number) =>
+    db2Adapter.queryPositional({ queryResult: (_sql: string, _params: unknown[], cb: Cb) => cb(null, result) } as never, 'SELECT a.id, b.id FROM a, b', [], maxRows);
+
+  it('keeps both, in order', async () => {
+    const result = cursor([[1, 2], [3, 4]]);
+    expect(await read(result)).toEqual({ columns: ['ID', 'ID'], rows: [[1, 2], [3, 4]] });
+    expect(result.fetchN.mock.calls[0]![1]).toEqual({ fetchMode: 3 });
+    expect(result.close).toHaveBeenCalled();
+  });
+
+  it('stops at maxRows, and closes the cursor when a fetch fails', async () => {
+    expect((await read(cursor(Array.from({ length: 5000 }, (_, i) => [i, i])), 1500)).rows).toHaveLength(1500);
+    const broken = cursor([]);
+    broken.fetchN.mockRejectedValue(new Error('SQL0420N'));
+    await expect(read(broken)).rejects.toThrow('SQL0420N');
+    expect(broken.close).toHaveBeenCalled();
+  });
+});
