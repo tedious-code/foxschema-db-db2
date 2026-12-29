@@ -3,6 +3,11 @@ import { BoundedPoolCache, assertSafeIdentifier, disposePoolEndOrClose, requireD
 import { setupDb2ClientEnv, hasDb2Clidriver, hasIbmDb } from './db2.env.js';
 import { explainDb2ConnectError, resolveDb2SslConnectionString, shouldRetryDb2Authentication, alternateDb2Authentication } from './db2.ssl.js';
 
+/** ibm_db's fetchMode for rows as arrays. */
+const FETCH_ARRAY = 3;
+/** Rows per round trip of a positional read. */
+const FETCH_ROWS = 1000;
+
 /**
  * ibm_db adapter. Pooled via the driver's built-in Pool so each schema load
  * reuses connections instead of paying the (expensive) DB2 connect cost per op.
@@ -115,6 +120,37 @@ class Db2Adapter implements DriverAdapter {
     return new Promise<T[]>((resolve, reject) =>
       connection.query(sql, [...params], (err: Error | null, rows: T[]) => (err ? reject(err) : resolve(rows ?? [])))
     );
+  }
+
+  /**
+   * Rows as arrays, so a join of two tables with an `id` each keeps both:
+   * `query` keys rows by column name, where the second one replaced the first.
+   * With `maxRows` the cursor is closed there and the rest is never fetched.
+   */
+  async queryPositional(
+    connection: any,
+    sql: string,
+    params: readonly unknown[],
+    maxRows = Infinity
+  ): Promise<{ columns: string[]; rows: unknown[][] }> {
+    const result = await new Promise<any>((resolve, reject) =>
+      connection.queryResult(sql, [...params], (err: Error | null, opened: any) => (err ? reject(err) : resolve(opened)))
+    );
+    // A statement that returns no rows may open no cursor.
+    if (!result) return { columns: [], rows: [] };
+    try {
+      const columns: string[] = result.getColumnNamesSync();
+      const rows: unknown[][] = [];
+      while (columns.length > 0 && rows.length < maxRows) {
+        const count = Math.min(FETCH_ROWS, maxRows - rows.length);
+        const batch: unknown[][] = await result.fetchN(count, { fetchMode: FETCH_ARRAY });
+        for (const row of batch) rows.push(row);
+        if (batch.length < count) break;
+      }
+      return { columns, rows };
+    } finally {
+      await result.close();
+    }
   }
 
   beginTransaction(connection: any): Promise<void> {
